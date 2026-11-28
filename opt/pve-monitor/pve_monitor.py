@@ -44,8 +44,11 @@ def pad_r(s, width):
 def load_config():
     cfg = {
         "SERVER_NAME": "",
+        "TG_ENABLED": "1",
+        "TG_DAILY_ENABLED": "1",
         "TG_BOT_TOKEN": "",
         "TG_CHAT_ID": "",
+        "ALERT_MAX_USED_PERCENT": "85",
         "ALERT_MIN_AVAILABLE_GB": "12",
         "ALERT_MAX_SWAP_MB": "200",
         "ALERT_CHECK_RAID": "1",
@@ -67,33 +70,47 @@ def load_config():
         cfg["SERVER_NAME"] = socket.gethostname()
     return cfg
 
+def update_config_kv(updates_dict):
+    """Update one or more key=value pairs in /opt/pve-monitor/config.env preserving comments."""
+    lines = []
+    found_keys = set()
+    if os.path.exists(CONFIG_PATH):
+        with open(CONFIG_PATH, "r", encoding="utf-8") as f:
+            for line in f:
+                s = line.strip()
+                matched = False
+                if s and not s.startswith("#") and "=" in s:
+                    k = s.split("=", 1)[0].strip()
+                    if k in updates_dict:
+                        val = str(updates_dict[k])
+                        # Quote string fields
+                        if k in ("SERVER_NAME", "TG_BOT_TOKEN", "TG_CHAT_ID", "FORCE_ENABLE_VMIDS", "FORCE_DISABLE_VMIDS"):
+                            lines.append(f'{k}="{val}"\n')
+                        else:
+                            lines.append(f'{k}={val}\n')
+                        found_keys.add(k)
+                        matched = True
+                if not matched:
+                    lines.append(line)
+    for k, val in updates_dict.items():
+        if k not in found_keys:
+            if k in ("SERVER_NAME", "TG_BOT_TOKEN", "TG_CHAT_ID", "FORCE_ENABLE_VMIDS", "FORCE_DISABLE_VMIDS"):
+                lines.append(f'{k}="{val}"\n')
+            else:
+                lines.append(f'{k}={val}\n')
+    with open(CONFIG_PATH, "w", encoding="utf-8") as f:
+        f.writelines(lines)
+
 def parse_id_set(val):
     return {x.strip() for x in str(val or "").split(",") if x.strip()}
 
 def save_accel_lists(force_en_set, force_dis_set):
     en_str = ",".join(sorted(force_en_set, key=lambda x: int(x) if x.isdigit() else x))
     dis_str = ",".join(sorted(force_dis_set, key=lambda x: int(x) if x.isdigit() else x))
-    lines = []
-    found_en = False
-    found_dis = False
-    if os.path.exists(CONFIG_PATH):
-        with open(CONFIG_PATH, "r", encoding="utf-8") as f:
-            for line in f:
-                s = line.strip()
-                if s.startswith("FORCE_ENABLE_VMIDS="):
-                    lines.append(f'FORCE_ENABLE_VMIDS="{en_str}"\n')
-                    found_en = True
-                elif s.startswith("FORCE_DISABLE_VMIDS="):
-                    lines.append(f'FORCE_DISABLE_VMIDS="{dis_str}"\n')
-                    found_dis = True
-                else:
-                    lines.append(line)
-    if not found_en:
-        lines.append(f'\nFORCE_ENABLE_VMIDS="{en_str}"\n')
-    if not found_dis:
-        lines.append(f'FORCE_DISABLE_VMIDS="{dis_str}"\n')
-    with open(CONFIG_PATH, "w", encoding="utf-8") as f:
-        f.writelines(lines)
+    update_config_kv({
+        "FORCE_ENABLE_VMIDS": en_str,
+        "FORCE_DISABLE_VMIDS": dis_str,
+    })
 
 def get_vm_accel_state(vmid, is_windows, cfg):
     force_en = parse_id_set(cfg.get("FORCE_ENABLE_VMIDS", ""))
@@ -121,12 +138,14 @@ def get_host_mem():
     cached_gb = (mem.get("Cached", 0) + mem.get("SReclaimable", 0)) / (1024 * 1024)
     pagecache_gb = buffers_gb + cached_gb
     used_hard_gb = max(0.0, total_gb - free_gb - pagecache_gb)
+    used_hard_pct = (used_hard_gb / total_gb * 100.0) if total_gb > 0 else 0.0
     swap_total_mb = mem.get("SwapTotal", 0) / 1024.0
     swap_free_mb = mem.get("SwapFree", 0) / 1024.0
     swap_used_mb = max(0.0, swap_total_mb - swap_free_mb)
     return {
         "total_gb": total_gb,
         "used_hard_gb": used_hard_gb,
+        "used_hard_pct": used_hard_pct,
         "pagecache_gb": pagecache_gb,
         "free_gb": free_gb,
         "avail_gb": avail_gb,
@@ -290,10 +309,9 @@ def toggle_vm_accel(cfg, vm, force_state=None):
         if not is_win:
             force_en.add(vmid)
         else:
-            force_en.discard(vmid) # Windows is enabled by default
+            force_en.discard(vmid)
         save_accel_lists(force_en, force_dis)
         print(f"\n  🚀 已为虚拟机 {vmid} ({vm['name']}) 【开启】内存加速！")
-        # Refresh config and auto-apply underlying VM disk/CPU acceleration flags if missing
         cfg_new = load_config()
         refreshed = [x for x in get_vms_info(cfg_new) if x["vmid"] == vmid]
         if refreshed and refreshed[0]["fixes"]:
@@ -306,7 +324,7 @@ def toggle_vm_accel(cfg, vm, force_state=None):
         if is_win:
             force_dis.add(vmid)
         else:
-            force_dis.discard(vmid) # Linux is disabled by default
+            force_dis.discard(vmid)
         save_accel_lists(force_en, force_dis)
         print(f"\n  🚫 已为虚拟机 {vmid} ({vm['name']}) 【关闭】内存加速，正在立即清零释放其驻留的宿主机加速内存...")
         subprocess.run(["/usr/bin/systemctl", "start", "pve-vm-ramcache.service"], check=False)
@@ -432,9 +450,12 @@ def render_dashboard(cfg, color=True):
     sum_win_cache = sum(v["disk_res_gb"] for v in vms if v["accel_enabled"])
     host_total_used = hm["used_hard_gb"] + hm["pagecache_gb"]
 
+    tg_on = cfg.get("TG_ENABLED", "1") == "1" and bool(cfg.get("TG_BOT_TOKEN")) and bool(cfg.get("TG_CHAT_ID"))
+    tg_str = f"{C_GREEN}开启{C_RESET}" if tg_on else f"{C_GRAY}未开启{C_RESET}"
+
     lines = []
     lines.append(f"{C_CYAN}{'='*122}{C_RESET}")
-    lines.append(f"{C_BOLD}  服务器: {server_name}{C_RESET}   |   时间: {now_str}   |   RAID1: {C_GREEN if raid_ok else C_RED}{raid_str}{C_RESET}   |   Swap: {hm['swap_used_mb']:.1f}/{hm['swap_total_mb']:.0f} MB")
+    lines.append(f"{C_BOLD}  服务器: {server_name}{C_RESET}   |   时间: {now_str}   |   RAID1: {C_GREEN if raid_ok else C_RED}{raid_str}{C_RESET}   |   Swap: {hm['swap_used_mb']:.1f}/{hm['swap_total_mb']:.0f} MB   |   TG通知: {tg_str}")
     lines.append(f"{C_CYAN}{'='*122}{C_RESET}")
 
     # 1. 虚拟机列表
@@ -509,7 +530,7 @@ def render_dashboard(cfg, color=True):
     lines.append(
         f"  • 总内存: {C_BOLD}{hm['total_gb']:.1f} GB{C_RESET}   |   "
         f"运行中分配: {C_BOLD}{sum_alloc_running:.1f} GB{C_RESET}   |   "
-        f"实际总占用: {C_YELLOW}{C_BOLD}{host_total_used:.1f} GB{C_RESET} (硬占用 {hm['used_hard_gb']:.1f}G + 加速缓存 {hm['pagecache_gb']:.1f}G)"
+        f"实际总占用: {C_YELLOW}{C_BOLD}{host_total_used:.1f} GB{C_RESET} (硬占用 {hm['used_hard_gb']:.1f}G [{hm['used_hard_pct']:.0f}%] + 加速缓存 {hm['pagecache_gb']:.1f}G)"
     )
     lines.append(
         f"  • 剩余空闲: {C_GREEN}{C_BOLD}{hm['free_gb']:.1f} GB{C_RESET}   |   "
@@ -519,7 +540,7 @@ def render_dashboard(cfg, color=True):
 
     # 3. 已开启加速的虚拟机配置检测
     accel_vms = [v for v in vms if v["accel_enabled"] and not v["is_template"]]
-    lines.append(f"{C_BOLD}【3. 加速配置检测与开关管理】{C_RESET}  (开关加速 / 一键修复命令: {C_GREEN}pve-mem --fix{C_RESET})")
+    lines.append(f"{C_BOLD}【3. 加速配置检测】{C_RESET}  (管理菜单: {C_GREEN}pve-mem --fix{C_RESET})")
     for v in accel_vms:
         st_txt = pad_l(f"{C_GREEN}🟢运行中{C_RESET}", 10) if v["running"] else pad_l(f"{C_GRAY}⚪已关机{C_RESET}", 10)
         if not v["missing"]:
@@ -534,6 +555,87 @@ def render_dashboard(cfg, color=True):
     lines.append(f"  OS: {C_GREEN}Windows{C_RESET}  |  CPU: {C_GREEN}host{C_RESET}  |  控制器: {C_GREEN}VirtIO SCSI single{C_RESET}  |  硬盘: {C_GREEN}SCSI + Write back + SSD仿真 + 丢弃 + IO thread{C_RESET}  |  网卡: {C_GREEN}VirtIO (多队列=核数){C_RESET}")
     lines.append(f"{C_CYAN}{'='*122}{C_RESET}")
     return "\n".join(lines), hm, raid_ok, raid_str, vms, sum_win_cache
+
+def tg_settings_submenu():
+    C_RESET = "\033[0m"
+    C_BOLD = "\033[1m"
+    C_GREEN = "\033[32m"
+    C_CYAN = "\033[36m"
+    C_YELLOW = "\033[33m"
+    C_GRAY = "\033[90m"
+
+    while True:
+        cfg = load_config()
+        srv_name = cfg.get("SERVER_NAME", "")
+        tg_en = cfg.get("TG_ENABLED", "1") == "1"
+        daily_en = cfg.get("TG_DAILY_ENABLED", "1") == "1"
+        token = cfg.get("TG_BOT_TOKEN", "")
+        chat_id = cfg.get("TG_CHAT_ID", "")
+        max_pct = cfg.get("ALERT_MAX_USED_PERCENT", "85")
+        min_avail = cfg.get("ALERT_MIN_AVAILABLE_GB", "12")
+
+        tok_disp = (token[:8] + "****..." + token[-4:]) if len(token) > 12 else (token or "未设置")
+        tg_st = f"{C_GREEN}🟢 开启{C_RESET}" if tg_en else f"{C_GRAY}🚫 关闭{C_RESET}"
+        daily_st = f"{C_GREEN}🟢 开启 (每日09:00){C_RESET}" if daily_en else f"{C_GRAY}🚫 关闭{C_RESET}"
+
+        print(f"\n{C_CYAN}{'='*80}{C_RESET}")
+        print(f"{C_BOLD}  【Telegram 通知与报警设置】{C_RESET}")
+        print(f"  {'-'*76}")
+        print(f"  [1] 服务器名称       : {C_BOLD}{srv_name}{C_RESET}")
+        print(f"  [2] TG 通知总开关    : {tg_st}")
+        print(f"  [3] TG Bot Token     : {tok_disp}")
+        print(f"  [4] TG Chat ID       : {chat_id or '未设置'}")
+        print(f"  [5] 每日09:00日报    : {daily_st}")
+        print(f"  [6] 内存报警阈值(%)  : 硬内存占用 > {C_YELLOW}{max_pct}%{C_RESET} (或可用余量 < {min_avail}GB)")
+        print(f"  [7] 发送测试消息     : 立即发一条 TG 测试报表")
+        print(f"  {'-'*76}")
+        print(f"  操作: [1-7] 修改/执行   [{C_CYAN}B/Q{C_RESET}] 返回上级菜单")
+        print(f"{C_CYAN}{'='*80}{C_RESET}")
+
+        try:
+            c = input("👉 输入: ").strip()
+        except EOFError:
+            break
+        if not c or c.lower() in ("b", "q"):
+            break
+        elif c == "1":
+            val = input(f"👉 输入新的服务器名称 (当前 {srv_name}): ").strip()
+            if val:
+                update_config_kv({"SERVER_NAME": val})
+                print(f"  ✅ 服务器名称已更新为: {val}")
+        elif c == "2":
+            new_v = "0" if tg_en else "1"
+            update_config_kv({"TG_ENABLED": new_v})
+            print(f"  ✅ TG 通知总开关已设为: {'开启' if new_v == '1' else '关闭'}")
+        elif c == "3":
+            val = input("👉 粘贴新的 TG Bot Token: ").strip()
+            if val:
+                update_config_kv({"TG_BOT_TOKEN": val})
+                print("  ✅ TG Bot Token 已保存！")
+        elif c == "4":
+            val = input("👉 输入新的 TG Chat ID: ").strip()
+            if val:
+                update_config_kv({"TG_CHAT_ID": val})
+                print("  ✅ TG Chat ID 已保存！")
+        elif c == "5":
+            new_v = "0" if daily_en else "1"
+            update_config_kv({"TG_DAILY_ENABLED": new_v})
+            print(f"  ✅ 每日日报已设为: {'开启' if new_v == '1' else '关闭'}")
+        elif c == "6":
+            val = input(f"👉 输入报警触发的硬内存占用百分比 (10-99, 当前 {max_pct}%): ").strip().rstrip("%")
+            if val.isdigit() and 10 <= int(val) <= 99:
+                update_config_kv({"ALERT_MAX_USED_PERCENT": val})
+                print(f"  ✅ 内存报警阈值已设为: > {val}%")
+            else:
+                print("  ❌ 请输入 10 到 99 之间的整数。")
+        elif c == "7":
+            cfg = load_config()
+            msg = format_tg_report(cfg, "Telegram 连通性测试报表")
+            ok, resp = send_telegram(cfg, msg, ignore_switch=True)
+            if ok:
+                print("  ✅ Telegram 测试消息发送成功！")
+            else:
+                print(f"  ❌ 发送失败: {resp}")
 
 def interactive_fix_menu(cfg, target_arg=None):
     C_RESET = "\033[0m"
@@ -567,8 +669,12 @@ def interactive_fix_menu(cfg, target_arg=None):
     while True:
         cfg = load_config()
         vms = [v for v in get_vms_info(cfg) if not v["is_template"]]
-        print(f"\n{C_CYAN}{'='*92}{C_RESET}")
-        print(f"{C_BOLD}  【加速开关与配置修复】{C_RESET}")
+        tg_en = cfg.get("TG_ENABLED", "1") == "1" and bool(cfg.get("TG_BOT_TOKEN"))
+        tg_badge = f"{C_GREEN}开启{C_RESET}" if tg_en else f"{C_GRAY}关闭{C_RESET}"
+        max_pct = cfg.get("ALERT_MAX_USED_PERCENT", "85")
+
+        print(f"\n{C_CYAN}{'='*94}{C_RESET}")
+        print(f"{C_BOLD}  【加速开关与配置修复】{C_RESET}   (服务器: {cfg.get('SERVER_NAME')} | TG通知: {tg_badge} | 报警阈值: >{max_pct}%)")
         header = (
             "  "
             + pad_l("序号", 6)
@@ -580,7 +686,7 @@ def interactive_fix_menu(cfg, target_arg=None):
             + "配置状态"
         )
         print(header)
-        print(f"  {'-'*88}")
+        print(f"  {'-'*90}")
         for idx, v in enumerate(vms, 1):
             st_run = f"{C_GREEN}🟢运行中{C_RESET}" if v["running"] else f"{C_GRAY}⚪已关机{C_RESET}"
             sw_txt = f"{C_CYAN}{v['accel_label']}{C_RESET}" if v["accel_enabled"] else f"{C_GRAY}{v['accel_label']}{C_RESET}"
@@ -601,9 +707,9 @@ def interactive_fix_menu(cfg, target_arg=None):
                 + cfg_st
             )
             print(row)
-        print(f"  {'-'*88}")
-        print(f"  操作: [{C_GREEN}序号/VMID{C_RESET}] 开关加速   [{C_YELLOW}F+序号{C_RESET}] 修复单机   [{C_GREEN}A{C_RESET}] 全部修复   [{C_CYAN}Q{C_RESET}] 退出")
-        print(f"{C_CYAN}{'='*92}{C_RESET}")
+        print(f"  {'-'*90}")
+        print(f"  操作: [{C_GREEN}序号/VMID{C_RESET}] 开关加速  [{C_YELLOW}F+序号{C_RESET}] 修复单机  [{C_GREEN}A{C_RESET}] 全部修复  [{C_CYAN}T{C_RESET}] TG与报警设置  [{C_CYAN}Q{C_RESET}] 退出")
+        print(f"{C_CYAN}{'='*94}{C_RESET}")
 
         try:
             choice = input("👉 输入: ").strip()
@@ -613,6 +719,8 @@ def interactive_fix_menu(cfg, target_arg=None):
         if not choice or choice.lower() == "q":
             print("已退出菜单。")
             break
+        elif choice.lower() == "t":
+            tg_settings_submenu()
         elif choice.lower() == "a":
             targets = [v for v in vms if v["accel_enabled"] and v["missing"]]
             if not targets:
@@ -632,7 +740,6 @@ def interactive_fix_menu(cfg, target_arg=None):
                         target_vm = v
                         break
             if target_vm:
-                # Re-audit with accel_enabled=True so even if it was off, user can fix its hardware flags
                 with open(f"/etc/pve/qemu-server/{target_vm['vmid']}.conf", "r") as cf:
                      _, fixes, _ = audit_vm_config(cf.read(), True)
                 target_vm["fixes"] = fixes
@@ -651,13 +758,15 @@ def interactive_fix_menu(cfg, target_arg=None):
             if target_vm:
                 toggle_vm_accel(cfg, target_vm)
             else:
-                print("  ❌ 无效的输入，请输入序号、VMID、A 或 Q。")
+                print("  ❌ 无效的输入，请输入序号、VMID、A、T 或 Q。")
 
-def send_telegram(cfg, text):
+def send_telegram(cfg, text, ignore_switch=False):
+    if not ignore_switch and cfg.get("TG_ENABLED", "1") != "1":
+        return False, "TG 通知总开关已关闭 (TG_ENABLED=0)"
     token = cfg.get("TG_BOT_TOKEN", "").strip()
     chat_id = cfg.get("TG_CHAT_ID", "").strip()
     if not token or not chat_id:
-        return False, "未配置 TG_BOT_TOKEN 或 TG_CHAT_ID (请编辑 /opt/pve-monitor/config.env)"
+        return False, "未配置 TG_BOT_TOKEN 或 TG_CHAT_ID (请运行 pve-mem --fix 按 T 设置)"
     url = f"https://api.telegram.org/bot{token}/sendMessage"
     data = urllib.parse.urlencode({
         "chat_id": chat_id,
@@ -680,7 +789,6 @@ def format_tg_report(cfg, title):
     running_vms = [v for v in vms if v["running"]]
 
     sum_alloc_running = sum(v["alloc_gb"] for v in running_vms)
-    sum_alloc_all = sum(v["alloc_gb"] for v in vms)
     host_total_used = hm["used_hard_gb"] + hm["pagecache_gb"]
 
     msg = [
@@ -709,20 +817,25 @@ def format_tg_report(cfg, title):
     msg.append("")
     msg.append("<b>【2. 📊 宿主机内存汇总】</b>")
     msg.append(f"• 总内存: <code>{hm['total_gb']:.1f} GB</code>  |  运行中分配: <b><code>{sum_alloc_running:.1f} GB</code></b>")
-    msg.append(f"• 实际总占用: <b><code>{host_total_used:.1f} GB</code></b> (硬占用 <code>{hm['used_hard_gb']:.1f}G</code> + 加速缓存 <code>{hm['pagecache_gb']:.1f}G</code>)")
+    msg.append(f"• 实际总占用: <b><code>{host_total_used:.1f} GB</code></b> (硬占用 <code>{hm['used_hard_gb']:.1f}G [{hm['used_hard_pct']:.0f}%]</code> + 加速缓存 <code>{hm['pagecache_gb']:.1f}G</code>)")
     msg.append(f"• 剩余空闲: <b><code>{hm['free_gb']:.1f} GB</code></b>  |  真实可用余量: <b><code>{hm['avail_gb']:.1f} GB</code></b>")
     msg.append(f"• Swap 占用: <code>{hm['swap_used_mb']:.1f} MB / {hm['swap_total_mb']:.0f} MB</code>")
     return "\n".join(msg)
 
 def check_alerts(cfg):
+    if cfg.get("TG_ENABLED", "1") != "1":
+        return
     server_name = cfg.get("SERVER_NAME") or socket.gethostname()
     _, hm, raid_ok, raid_str, vms, _ = render_dashboard(cfg, color=False)
+    max_pct = float(cfg.get("ALERT_MAX_USED_PERCENT", "85") or 85)
     min_avail = float(cfg.get("ALERT_MIN_AVAILABLE_GB", "12") or 12)
     max_swap = float(cfg.get("ALERT_MAX_SWAP_MB", "200") or 200)
     chk_raid = cfg.get("ALERT_CHECK_RAID", "1") == "1"
     cooldown_sec = int(cfg.get("ALERT_COOLDOWN_MINUTES", "60") or 60) * 60
 
     alerts = []
+    if hm["used_hard_pct"] > max_pct:
+        alerts.append(f"⚠️ 宿主机硬内存占用超过阈值: 当前 {hm['used_hard_pct']:.1f}% ({hm['used_hard_gb']:.1f} GB) > 阈值 {max_pct:.0f}%")
     if hm["avail_gb"] < min_avail:
         alerts.append(f"⚠️ 宿主机真实可用内存余量不足: 当前仅剩 {hm['avail_gb']:.1f} GB (阈值 < {min_avail} GB)")
     if hm["swap_used_mb"] > max_swap:
@@ -763,12 +876,15 @@ def main():
     if "--check-alert" in sys.argv:
         check_alerts(cfg)
     elif "--daily-report" in sys.argv:
+        if cfg.get("TG_DAILY_ENABLED", "1") != "1":
+            print("Daily report disabled (TG_DAILY_ENABLED=0).")
+            return
         msg = format_tg_report(cfg, "PVE 每日内存与磁盘加速日报")
         ok, resp = send_telegram(cfg, msg)
         print("Daily report:", ok, resp)
     elif "--test-tg" in sys.argv:
         msg = format_tg_report(cfg, "Telegram 连通性测试报表")
-        ok, resp = send_telegram(cfg, msg)
+        ok, resp = send_telegram(cfg, msg, ignore_switch=True)
         if ok:
             print("✅ Telegram 测试消息发送成功！请查看你的 Telegram。")
         else:
