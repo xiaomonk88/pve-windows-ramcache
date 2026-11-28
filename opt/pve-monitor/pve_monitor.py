@@ -790,16 +790,25 @@ def format_tg_report(cfg, title):
     sum_alloc_running = sum(v["alloc_gb"] for v in running_vms)
     host_total_used = hm["used_hard_gb"] + hm["pagecache_gb"]
 
-    # Build a compact, crisp fixed-width ASCII table inside <pre> so Telegram never wraps lines
+    # Use pad_l / pad_r (which accounts for CJK 2-col width vs ASCII 1-col width)
     t_lines = []
-    hdr = f"{'状态':<2} {'ID':<5} {'名称':<16} {'分配':>5} {'实占':>5} {'C盘':>5} {'加速':>5} {'总用':>5}"
+    hdr = (
+        pad_l("状态", 4) + " "
+        + pad_l("ID", 6) + " "
+        + pad_l("名称", 17) + " "
+        + pad_r("分配", 5) + " "
+        + pad_r("实占", 6) + " "
+        + pad_r("C盘", 5) + " "
+        + pad_r("加速", 6) + " "
+        + pad_r("总用", 6)
+    )
     t_lines.append(hdr)
-    t_lines.append("-" * 57)
+    t_lines.append("-" * 62)
 
     for v in vms:
         if v["is_template"]:
             continue
-        st_icon = "🟢" if v["running"] else "⚪"
+        st_txt = "🟢" if v["running"] else "⚪"
         vname = v["name"][:16]
         alloc_s = f"{v['alloc_gb']:.0f}G"
         disk_s = f"{v['disk_actual_gb']:.0f}G"
@@ -811,10 +820,19 @@ def format_tg_report(cfg, title):
             rss_s = "0G"
             res_s = "0G" if v["accel_enabled"] else "-"
             tot_s = "0G"
-        row = f"{st_icon} {v['vmid']:<5} {vname:<16} {alloc_s:>5} {rss_s:>5} {disk_s:>5} {res_s:>5} {tot_s:>5}"
+        row = (
+            " " + st_txt + "  "
+            + pad_l(v["vmid"], 6) + " "
+            + pad_l(vname, 17) + " "
+            + pad_r(alloc_s, 5) + " "
+            + pad_r(rss_s, 6) + " "
+            + pad_r(disk_s, 5) + " "
+            + pad_r(res_s, 6) + " "
+            + pad_r(tot_s, 6)
+        )
         t_lines.append(row)
 
-    t_lines.append("-" * 57)
+    t_lines.append("-" * 62)
     table_block = "\n".join(t_lines)
 
     summary_lines = [
