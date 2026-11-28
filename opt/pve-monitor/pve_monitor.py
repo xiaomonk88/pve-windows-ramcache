@@ -594,7 +594,8 @@ def tg_settings_submenu():
 
         try:
             c = input("👉 输入: ").strip()
-        except EOFError:
+        except (EOFError, KeyboardInterrupt):
+            print("\n已退出。")
             break
         if not c or c.lower() in ("b", "q"):
             break
@@ -713,7 +714,8 @@ def interactive_fix_menu(cfg, target_arg=None):
 
         try:
             choice = input("👉 输入: ").strip()
-        except EOFError:
+        except (EOFError, KeyboardInterrupt):
+            print("\n已退出。")
             break
 
         if not choice or choice.lower() == "q":
@@ -947,4 +949,8 @@ def main():
         print(text)
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except (KeyboardInterrupt, EOFError):
+        print("\n已退出。")
+        sys.exit(0)
