@@ -18,6 +18,11 @@ IMAGES_BASE = "/var/lib/vz/images"
 
 ANSI_RE = re.compile(r'\033\[[0-9;]*m')
 
+def clear_screen():
+    if sys.stdout.isatty():
+        sys.stdout.write("\033[2J\033[H")
+        sys.stdout.flush()
+
 def disp_width(s):
     clean = ANSI_RE.sub('', str(s))
     w = 0
@@ -596,7 +601,8 @@ def tg_settings_submenu():
         tg_st = f"{C_GREEN}🟢 开启{C_RESET}" if tg_en else f"{C_GRAY}🚫 关闭{C_RESET}"
         daily_st = f"{C_GREEN}🟢 开启 (北京00:00){C_RESET}" if daily_en else f"{C_GRAY}🚫 关闭{C_RESET}"
 
-        print(f"\n{C_CYAN}{'='*80}{C_RESET}")
+        clear_screen()
+        print(f"{C_CYAN}{'='*80}{C_RESET}")
         print(f"{C_BOLD}  【Telegram 通知与报警设置】{C_RESET}")
         print(f"  {'-'*76}")
         print(f"  [1] 服务器名称       : {C_BOLD}{srv_name}{C_RESET}")
@@ -692,7 +698,8 @@ def interactive_fix_menu(cfg, target_arg=None):
         tg_badge = f"{C_GREEN}开启{C_RESET}" if tg_en else f"{C_GRAY}关闭{C_RESET}"
         max_pct = cfg.get("ALERT_MAX_USED_PERCENT", "85")
 
-        print(f"\n{C_CYAN}{'='*94}{C_RESET}")
+        clear_screen()
+        print(f"{C_CYAN}{'='*94}{C_RESET}")
         print(f"{C_BOLD}  【加速开关与配置修复】{C_RESET}   (服务器: {cfg.get('SERVER_NAME')} | TG通知: {tg_badge} | 报警阈值: >{max_pct}%)")
         header = (
             "  "
@@ -981,6 +988,7 @@ def main():
         interactive_fix_menu(cfg, target_arg)
     else:
         text, *_ = render_dashboard(cfg, color=True)
+        clear_screen()
         print(text)
 
 if __name__ == "__main__":
