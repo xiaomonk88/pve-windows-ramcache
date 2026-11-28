@@ -576,7 +576,7 @@ def tg_settings_submenu():
 
         tok_disp = (token[:8] + "****..." + token[-4:]) if len(token) > 12 else (token or "未设置")
         tg_st = f"{C_GREEN}🟢 开启{C_RESET}" if tg_en else f"{C_GRAY}🚫 关闭{C_RESET}"
-        daily_st = f"{C_GREEN}🟢 开启 (每日09:00){C_RESET}" if daily_en else f"{C_GRAY}🚫 关闭{C_RESET}"
+        daily_st = f"{C_GREEN}🟢 开启 (北京00:00){C_RESET}" if daily_en else f"{C_GRAY}🚫 关闭{C_RESET}"
 
         print(f"\n{C_CYAN}{'='*80}{C_RESET}")
         print(f"{C_BOLD}  【Telegram 通知与报警设置】{C_RESET}")
@@ -585,7 +585,7 @@ def tg_settings_submenu():
         print(f"  [2] TG 通知总开关    : {tg_st}")
         print(f"  [3] TG Bot Token     : {tok_disp}")
         print(f"  [4] TG Chat ID       : {chat_id or '未设置'}")
-        print(f"  [5] 每日09:00日报    : {daily_st}")
+        print(f"  [5] 每日00:00日报    : {daily_st}")
         print(f"  [6] 内存报警阈值(%)  : 硬内存占用 > {C_YELLOW}{max_pct}%{C_RESET} (或可用余量 < {min_avail}GB)")
         print(f"  [7] 发送测试消息     : 立即发一条 TG 测试报表")
         print(f"  {'-'*76}")
@@ -783,43 +783,55 @@ def send_telegram(cfg, text, ignore_switch=False):
 
 def format_tg_report(cfg, title):
     server_name = cfg.get("SERVER_NAME") or socket.gethostname()
-    hostname = socket.gethostname()
-    now_str = time.strftime("%Y-%m-%d %H:%M:%S")
+    now_str = time.strftime("%Y-%m-%d %H:%M")
     _, hm, raid_ok, raid_str, vms, sum_win_cache = render_dashboard(cfg, color=False)
     running_vms = [v for v in vms if v["running"]]
 
     sum_alloc_running = sum(v["alloc_gb"] for v in running_vms)
     host_total_used = hm["used_hard_gb"] + hm["pagecache_gb"]
 
+    # Build a compact, crisp fixed-width ASCII table inside <pre> so Telegram never wraps lines
+    t_lines = []
+    hdr = f"{'状态':<2} {'ID':<5} {'名称':<16} {'分配':>5} {'实占':>5} {'C盘':>5} {'加速':>5} {'总用':>5}"
+    t_lines.append(hdr)
+    t_lines.append("-" * 57)
+
+    for v in vms:
+        if v["is_template"]:
+            continue
+        st_icon = "🟢" if v["running"] else "⚪"
+        vname = v["name"][:16]
+        alloc_s = f"{v['alloc_gb']:.0f}G"
+        disk_s = f"{v['disk_actual_gb']:.0f}G"
+        if v["running"]:
+            rss_s = f"{v['rss_gb']:.1f}G"
+            res_s = f"{v['disk_res_gb']:.1f}G" if v["accel_enabled"] else "-"
+            tot_s = f"{v['total_used_gb']:.1f}G"
+        else:
+            rss_s = "0G"
+            res_s = "0G" if v["accel_enabled"] else "-"
+            tot_s = "0G"
+        row = f"{st_icon} {v['vmid']:<5} {vname:<16} {alloc_s:>5} {rss_s:>5} {disk_s:>5} {res_s:>5} {tot_s:>5}"
+        t_lines.append(row)
+
+    t_lines.append("-" * 57)
+    table_block = "\n".join(t_lines)
+
+    summary_lines = [
+        f"总内存  : {hm['total_gb']:.1f} GB",
+        f"运行分配: {sum_alloc_running:.1f} GB ({len(running_vms)}台运行)",
+        f"实际总用: {host_total_used:.1f} GB (硬占 {hm['used_hard_gb']:.1f}G[{hm['used_hard_pct']:.0f}%] + 加速 {hm['pagecache_gb']:.1f}G)",
+        f"剩余空闲: {hm['free_gb']:.1f} GB (可用余量 {hm['avail_gb']:.1f} GB)",
+        f"RAID/SWP: {raid_str} | Swap {hm['swap_used_mb']:.0f}MB",
+    ]
+    summary_block = "\n".join(summary_lines)
+
     msg = [
         f"<b>📊 {title}</b>",
-        f"🖥️ 服务器: <b>{server_name}</b> (<code>{hostname}</code>)",
-        f"🕒 时间: <code>{now_str}</code>  |  💾 RAID1: <code>{raid_str}</code>",
-        "",
-        f"<b>【1. 🖥️ 虚拟机状态与内存明细 (运行 {len(running_vms)} / 共 {len(vms)} 台)】</b>",
+        f"🖥️ <b>{server_name}</b>  |  🕒 <code>{now_str}</code>",
+        f"<pre>{table_block}</pre>",
+        f"<pre>{summary_block}</pre>",
     ]
-    for v in vms:
-        if v["running"]:
-            if v["accel_enabled"]:
-                cache_str = f"驻留 <code>{v['disk_res_gb']:.1f}G({v['hit_pct']:.0f}%)</code>"
-            else:
-                cache_str = f"{v['accel_label']}"
-            msg.append(
-                f"🟢 <code>{v['vmid']}</code> <b>{v['name']}</b> [{v['os_label']}]\n"
-                f"   分配 <code>{v['alloc_gb']:.1f}G</code> | 实占 <code>{v['rss_gb']:.1f}G</code> | 磁盘 <code>{v['disk_actual_gb']:.1f}G</code> | {cache_str} 👉 <b>总用 <code>{v['total_used_gb']:.1f}G</code></b>"
-            )
-        else:
-            msg.append(
-                f"⚪ <code>{v['vmid']}</code> {v['name']} [{v['os_label']}] (已关机 | {v['accel_label']})\n"
-                f"   <i>分配 {v['alloc_gb']:.1f}G | 实占 0.0G | 磁盘 {v['disk_actual_gb']:.1f}G | 驻留 0.0G 👉 总用 0.0G</i>"
-            )
-
-    msg.append("")
-    msg.append("<b>【2. 📊 宿主机内存汇总】</b>")
-    msg.append(f"• 总内存: <code>{hm['total_gb']:.1f} GB</code>  |  运行中分配: <b><code>{sum_alloc_running:.1f} GB</code></b>")
-    msg.append(f"• 实际总占用: <b><code>{host_total_used:.1f} GB</code></b> (硬占用 <code>{hm['used_hard_gb']:.1f}G [{hm['used_hard_pct']:.0f}%]</code> + 加速缓存 <code>{hm['pagecache_gb']:.1f}G</code>)")
-    msg.append(f"• 剩余空闲: <b><code>{hm['free_gb']:.1f} GB</code></b>  |  真实可用余量: <b><code>{hm['avail_gb']:.1f} GB</code></b>")
-    msg.append(f"• Swap 占用: <code>{hm['swap_used_mb']:.1f} MB / {hm['swap_total_mb']:.0f} MB</code>")
     return "\n".join(msg)
 
 def check_alerts(cfg):
