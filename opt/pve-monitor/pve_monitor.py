@@ -522,6 +522,24 @@ def render_dashboard(cfg, color=True):
             lines.append(f"  {C_GRAY}{row_inner}{C_RESET}")
 
     lines.append(f"  {'-'*120}")
+    sum_alloc_all = sum(v["alloc_gb"] for v in vms)
+    sum_disk_all = sum(v["disk_actual_gb"] for v in vms)
+    sum_total_used = sum(v["total_used_gb"] for v in vms)
+    total_row = (
+        "  "
+        + pad_l(f"{C_BOLD}合计{C_RESET}", 7)
+        + pad_l(f"{C_BOLD}运行 {len(running_vms)} 台 / 共 {len(vms)} 台{C_RESET}", 25)
+        + pad_l(f"设定{sum_alloc_all:.0f}G", 9)
+        + pad_l("", 10)
+        + pad_l("", 14)
+        + f"{C_BOLD}{pad_r(f'{sum_alloc_running:.1f} GB', 9)}{C_RESET}" + "  "
+        + f"{C_BOLD}{pad_r(f'{sum_rss:.1f} GB', 9)}{C_RESET}" + "  "
+        + pad_r(f"{sum_disk_all:.1f} GB", 9) + "  "
+        + f"{C_CYAN}{C_BOLD}{pad_r(f'{sum_win_cache:.1f} GB', 15)}{C_RESET}" + "  "
+        + f"{C_YELLOW}{C_BOLD}{pad_r(f'{sum_total_used:.1f} GB', 9)}{C_RESET}"
+    )
+    lines.append(total_row)
+    lines.append(f"  {'-'*120}")
     lines.append("")
 
     # 2. 宿主机内存汇总
@@ -834,6 +852,23 @@ def format_tg_report(cfg, title):
         )
         t_lines.append(row)
 
+    t_lines.append("-" * 62)
+    non_tpl = [v for v in vms if not v["is_template"]]
+    tg_sum_rss = sum(v["rss_gb"] for v in non_tpl)
+    tg_sum_disk = sum(v["disk_actual_gb"] for v in non_tpl)
+    tg_sum_res = sum(v["disk_res_gb"] for v in non_tpl if v["accel_enabled"])
+    tg_sum_tot = sum(v["total_used_gb"] for v in non_tpl)
+    tot_line = (
+        pad_l("合计", 4) + " "
+        + pad_l(f"{len(running_vms)}/{len(non_tpl)}台", 6) + " "
+        + pad_l("运行中汇总", 17) + " "
+        + pad_r(f"{sum_alloc_running:.0f}G", 5) + " "
+        + pad_r(f"{tg_sum_rss:.1f}G", 6) + " "
+        + pad_r(f"{tg_sum_disk:.0f}G", 5) + " "
+        + pad_r(f"{tg_sum_res:.1f}G", 6) + " "
+        + pad_r(f"{tg_sum_tot:.1f}G", 6)
+    )
+    t_lines.append(tot_line)
     t_lines.append("-" * 62)
     table_block = "\n".join(t_lines)
 
