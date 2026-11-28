@@ -1,0 +1,10 @@
+[Unit]
+Description=Smart RAM Page Cache Prewarm for PVE Windows VM
+After=pve-guests.service local-fs.target
+
+[Service]
+Type=oneshot
+Nice=19
+IOSchedulingClass=idle
+ExecStartPre=/bin/sleep 4
+ExecStart=/usr/local/sbin/pve-vm-ramcache-prewarm.sh

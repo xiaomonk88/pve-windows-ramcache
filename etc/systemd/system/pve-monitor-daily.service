@@ -1,0 +1,6 @@
+[Unit]
+Description=PVE Daily Memory & Cache Report (Telegram)
+
+[Service]
+Type=oneshot
+ExecStart=/opt/pve-monitor/pve_monitor.py --daily-report

@@ -1,0 +1,9 @@
+[Unit]
+Description=Watch for PVE VM startup to immediately prewarm Windows VM disks
+
+[Path]
+PathChanged=/var/run/qemu-server
+Unit=pve-vm-ramcache.service
+
+[Install]
+WantedBy=multi-user.target

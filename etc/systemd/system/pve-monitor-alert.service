@@ -1,0 +1,6 @@
+[Unit]
+Description=PVE Memory & RAID Alert Check (Telegram)
+
+[Service]
+Type=oneshot
+ExecStart=/opt/pve-monitor/pve_monitor.py --check-alert
